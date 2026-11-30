@@ -91,3 +91,52 @@ _real_sleep = asyncio.sleep
 
 async def _no_sleep(_seconds):
     await _real_sleep(0)
+
+
+def test_a_lost_avatar_gets_a_fresh_output_that_holds_new_speech(monkeypatch):
+    monkeypatch.setattr(module, "RECOVER_GRACE_SECONDS", 0)
+    monkeypatch.setattr(module.asyncio, "sleep", _no_sleep)
+    calls: list = []
+    avatar = _avatar(calls, [])
+    avatar._room.remote_participants = {"callyourai-avatar": FakeParticipant("callyourai-avatar")}  # already back
+    done: list = []
+
+    class OldOutput:
+        def flush(self):
+            done.append("flush")
+
+        def clear_buffer(self):
+            done.append("clear")
+
+    avatar._audio = OldOutput()
+    avatar._agent_session = object()
+    monkeypatch.setattr(avatar, "_attach", lambda session: done.append("attach"))
+    asyncio.run(avatar._recover())
+    assert done == ["flush", "clear", "attach"]
+    assert calls == []
+
+
+def test_a_queued_avatar_without_video_leaves_the_agents_voice_in_place(monkeypatch):
+    calls: list = []
+    avatar = _avatar(calls, [{}])
+    attached: list = []
+    events: list = []
+
+    async def yes(*args, **kwargs):
+        return True
+
+    async def no(*args, **kwargs):
+        return False
+
+    monkeypatch.setattr(avatar, "_wait_until_started", yes)
+    monkeypatch.setattr(avatar, "_wait_for_video", no)
+    monkeypatch.setattr(avatar, "_attach", lambda session: attached.append(session))
+    avatar.on("avatar_unavailable", lambda: events.append("unavailable"))
+    asyncio.run(avatar._join_when_ready(object()))
+    assert attached == [] and events == ["unavailable"]
+    assert calls == [("DELETE", "/v1/sessions/s1", None)]
+    assert avatar.session_id is None
+
+
+def test_the_upstream_exception_name_is_the_same_class():
+    assert callyourai.CallyouraiAPIError is callyourai.CallyouraiError

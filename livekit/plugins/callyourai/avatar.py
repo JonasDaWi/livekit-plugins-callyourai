@@ -79,6 +79,10 @@ class CallyouraiError(Exception):
         self.status, self.code, self.message = status, code, message
 
 
+# The name of this exception in the plugin that ships with LiveKit Agents.
+CallyouraiAPIError = CallyouraiError
+
+
 class AvatarSession(rtc.EventEmitter[str]):
     def __init__(
         self,
@@ -230,8 +234,7 @@ class AvatarSession(rtc.EventEmitter[str]):
 
     async def _join_when_ready(self, agent_session: AgentSession) -> None:
         try:
-            if await self._wait_until_started(live=True):
-                await self._wait_for_video(self._identity, 20)
+            if await self._wait_until_started(live=True) and await self._wait_for_video(self._identity, 20):
                 # Switch between two sentences: what the agent is saying right now is finished in its own voice.
                 cut = not await self._wait_for_pause(agent_session)
                 self._attach(agent_session)
@@ -239,7 +242,13 @@ class AvatarSession(rtc.EventEmitter[str]):
                             extra={"session_id": self.session_id, "mid_sentence": cut})  # fmt: skip
                 self.emit("avatar_joined")
             else:
-                logger.warning("no avatar came free; the agent stays voice-only", extra={"session_id": self.session_id})
+                logger.warning("the avatar did not arrive; the agent stays voice-only",
+                               extra={"session_id": self.session_id})  # fmt: skip
+                # The agent's own voice stays in place; a session without video is not kept (or billed).
+                session_id, self.session_id = self.session_id, None
+                if session_id is not None and not self._closing:
+                    with contextlib.suppress(Exception):
+                        await self._call("DELETE", f"/v1/sessions/{session_id}")
                 self.emit("avatar_unavailable")
         except Exception as error:  # noqa: BLE001 - the call goes on voice-only
             logger.error("waiting for the avatar failed", extra={"error": str(error)})
@@ -351,6 +360,10 @@ class AvatarSession(rtc.EventEmitter[str]):
             # playout finish, so its turn does not hang.
             self._audio.flush()
             self._audio.clear_buffer()
+            # A fresh output holds what the agent says from now on until the avatar is back and publishes
+            # video, instead of sending it to a participant that is gone (which would leave the reply hanging).
+            if self._agent_session is not None:
+                self._attach(self._agent_session)
         await asyncio.sleep(RECOVER_GRACE_SECONDS)
         give_up = time.monotonic() + RECOVER_GIVE_UP_SECONDS
         while not self._closing and self.session_id is not None and self._room is not None:

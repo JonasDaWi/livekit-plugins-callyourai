@@ -55,7 +55,8 @@ def _avatar(answers: list, **kw) -> tuple[callyourai.AvatarSession, list]:
     video = kw_video.pop("video", True)
 
     async def wait_for_video(identity, timeout):
-        return video
+        # video=False: not there within the short grace time at the start, but there once the session is live
+        return video or timeout > module.JOIN_GRACE_SECONDS
 
     avatar._call = call
     avatar._token = lambda: "tok"
